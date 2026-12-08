@@ -7,12 +7,14 @@ from scipy.io import loadmat
 from scipy.signal import hilbert, decimate
 from scipy.stats import skew, kurtosis
 
+
 DATA_ROOT = Path("data/raw/cwru")
 METADATA_PATH = Path("results/cwru_metadata.csv")
 
 FS = 12_000
 WINDOW_SIZE = 4_800
 OVERLAP = 0.75
+
 
 FEATURE_NAMES = [
     "mean", "median", "rms", "std", "variance",
@@ -33,6 +35,22 @@ FEATURE_NAMES = [
     "small_to_large_amplitude", "small_to_large_energy",
     "q75_to_q25"
 ]
+
+
+def prepare_signal(signal, source_fs):
+    x = np.asarray(signal, dtype=float).squeeze()
+
+    if source_fs == 48_000:
+        x = decimate(x, 4)
+    elif source_fs != FS:
+        raise ValueError(
+            f"Неизвестная частота дискретизации: {source_fs}"
+        )
+
+    if x.ndim != 1 or not np.isfinite(x).all():
+        raise ValueError("Некорректный вибрационный сигнал")
+
+    return x
 
 
 def segment_signal(signal):
@@ -182,14 +200,7 @@ def extract_features(signal, fs=FS):
     return result
 
 
-metadata = pd.read_csv(METADATA_PATH)
-
-rows = []
-
-print("Начинаем обработку CWRU...")
-print()
-
-for record in metadata.itertuples(index=False):
+def process_record(record):
     file_path = (
         DATA_ROOT
         / record.state
@@ -203,28 +214,14 @@ for record in metadata.itertuples(index=False):
         variable_names=[variable_name]
     )
 
-    signal = np.asarray(
+    signal = prepare_signal(
         data[variable_name],
-        dtype=float
-    ).squeeze()
-
-    source_fs = int(record.sampling_rate_hz)
-
-    if source_fs == 48_000:
-        signal = decimate(signal, 4)
-        print(f"Файл {record.file_id}: частота 48 кГц -> 12 кГц")
-
-    elif source_fs != FS:
-        raise ValueError(
-            f"Неизвестная частота дискретизации: {source_fs}"
-        )
-
-    if signal.ndim != 1 or not np.isfinite(signal).all():
-        raise ValueError(
-            f"Некорректный сигнал: {file_path}"
-        )
+        int(record.sampling_rate_hz)
+    )
 
     windows = segment_signal(signal)
+
+    rows = []
 
     for window_id, window in enumerate(windows):
         features = extract_features(window, FS)
@@ -250,36 +247,61 @@ for record in metadata.itertuples(index=False):
 
         rows.append(row)
 
+    return rows, len(windows)
+
+
+def build_features_table(metadata):
+    rows = []
+
+    print("Начинаем обработку CWRU...")
+    print()
+
+    for record in metadata.itertuples(index=False):
+        record_rows, window_count = process_record(record)
+
+        rows.extend(record_rows)
+
+        print(
+            f"Обработан файл {record.file_id}.mat: "
+            f"{window_count} окон"
+        )
+
+    return pd.DataFrame(rows)
+
+
+def main():
+    metadata = pd.read_csv(METADATA_PATH)
+
+    features_df = build_features_table(metadata)
+
+    Path("results").mkdir(parents=True, exist_ok=True)
+
+    features_df.to_csv(
+        "results/cwru_features.csv",
+        index=False
+    )
+
+    print("\nОбработка завершена!")
+    print("Размер таблицы:", features_df.shape)
+
+    print("\nКоличество окон каждого состояния:")
+    print(features_df["state"].value_counts())
+
+    print("\nКоличество независимых записей:")
     print(
-        f"Обработан файл {record.file_id}.mat: "
-        f"{len(windows)} окон"
+        features_df.groupby("state")["record_id"].nunique()
+    )
+
+    print("\nКоличество пропущенных значений:")
+    print(features_df.isnull().sum().sum())
+
+    print("\nКоличество бесконечных значений:")
+    print(
+        np.isinf(
+            features_df.select_dtypes(include=np.number)
+        ).sum().sum()
     )
 
 
-features_df = pd.DataFrame(rows)
-
-Path("results").mkdir(parents=True, exist_ok=True)
-
-features_df.to_csv(
-    "results/cwru_features.csv",
-    index=False
-)
-
-print("\nОбработка завершена!")
-print("Размер таблицы:", features_df.shape)
-
-print("\nКоличество окон каждого состояния:")
-print(features_df["state"].value_counts())
-
-print("\nКоличество независимых записей:")
-print(features_df.groupby("state")["record_id"].nunique())
-
-print("\nКоличество пропущенных значений:")
-print(features_df.isnull().sum().sum())
-
-print("\nКоличество бесконечных значений:")
-print(
-    np.isinf(
-        features_df.select_dtypes(include=np.number)
-    ).sum().sum()
-)
+if __name__ == "__main__":
+    main()

@@ -1,4 +1,3 @@
-
 from pathlib import Path
 
 import joblib
@@ -102,6 +101,24 @@ for diameter, normal_file in folds.items():
     for name, model in models.items():
 
         model.fit(X_train, y_train)
+
+        # Сохраняем модель для честного демо на фолде 0.014
+        if name == "Random Forest" and diameter == 0.014:
+            Path("models").mkdir(
+                parents=True,
+                exist_ok=True
+            )
+
+            joblib.dump(
+                {
+                    "model": model,
+                    "feature_columns": feature_columns
+                },
+                "models/random_forest_holdout_0.014.joblib"
+            )
+
+            print("Holdout-модель сохранена.")
+
         predicted = model.predict(X_test)
 
         accuracy = accuracy_score(y_test, predicted)
